@@ -1,1 +1,65 @@
+name: Compilar APK
 
+# Roda sempre que você sobe/atualiza o arquivo puxa.zip na raiz do repositório,
+# ou manualmente em Actions > Compilar APK > Run workflow.
+on:
+  push:
+    paths:
+      - "puxa.zip"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Extrair o projeto
+        run: |
+          rm -rf projeto
+          mkdir projeto
+          unzip -q puxa.zip -d projeto
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.10.2"
+
+      - name: Compilar (release)
+        working-directory: projeto
+        run: gradle :app:assembleRelease --no-daemon --stacktrace -PupdateRepo=${{ github.repository }} -PappVersion=0.0.${{ github.run_number }} -PappCode=${{ github.run_number }}
+
+      - name: Ler a versão
+        id: ver
+        working-directory: projeto
+        run: |
+          V=0.0.${{ github.run_number }}
+          echo "v=$V" >> "$GITHUB_OUTPUT"
+          cp app/build/outputs/apk/release/app-arm64-v8a-release.apk "../puxa-$V-64bits.apk"
+          cp app/build/outputs/apk/release/app-armeabi-v7a-release.apk "../puxa-$V-32bits.apk"
+
+      - name: Guardar o APK (aba Artifacts)
+        uses: actions/upload-artifact@v4
+        with:
+          name: apk-${{ steps.ver.outputs.v }}
+          path: puxa-*.apk
+
+      - name: Publicar na aba Releases (usado pelo botão "Buscar atualização")
+        env:
+          GH_TOKEN: ${{ github.token }}
+          COMMIT_MSG: ${{ github.event.head_commit.message }}
+        run: |
+          TAG="v${{ steps.ver.outputs.v }}"
+          NOTES="$(printf 'Versão %s\n\nBaixe o arquivo **64bits** (serve para quase todos os celulares). O 32bits é só para aparelhos antigos.\n\n**O que mudou**\n\n%s\n' "${{ steps.ver.outputs.v }}" "$COMMIT_MSG")"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" puxa-*.apk --clobber
+          else
+            gh release create "$TAG" puxa-*.apk --title "$TAG" --notes "$NOTES"
+          fi
